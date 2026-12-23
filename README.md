@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # FormFlow
 Rule-based form builder: Flask + SQLAlchemy + HTML/CSS/JavaScript.
 
@@ -18,3 +19,6 @@ The browser applies rules live; the server checks them again on submit.
 
 ## Before real deployment
 Set `SECRET_KEY`, use HTTPS and a WSGI server, and add rate limiting.
+=======
+# FormFlow
+>>>>>>> 60833a0ff377a520227f21d4acb21fb6a376d820
