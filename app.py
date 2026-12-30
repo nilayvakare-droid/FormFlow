@@ -1,35 +1,26 @@
 import csv, io, math, os, re, secrets
-from datetime import datetime, timezone
 from flask import Flask, Response as Reply, abort, jsonify, request, session
-from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import check_password_hash, generate_password_hash
+from models import db, User, Form, Response
+from admin import bp, current_user
 
 app = Flask(__name__)
+
+def secret_key():  # stable across restarts and gunicorn workers
+    if os.getenv("SECRET_KEY"): return os.getenv("SECRET_KEY")
+    os.makedirs(app.instance_path, exist_ok=True)
+    path = os.path.join(app.instance_path, "secret_key")
+    try:
+        with open(path, "x") as f: f.write(secrets.token_hex(32))
+    except FileExistsError: pass
+    with open(path) as f: return f.read()
+
 app.config.update(
-    SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
+    SECRET_KEY=secret_key(),
     SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URL", "sqlite:///formflow.db"),
     SESSION_COOKIE_SAMESITE="Lax", MAX_CONTENT_LENGTH=256 * 1024)
-db = SQLAlchemy(app)
-
-class User(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(200), unique=True, nullable=False)
-    password = db.Column(db.String(300), nullable=False)
-
-class Form(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    owner = db.Column(db.ForeignKey("user.id"), nullable=False)
-    slug = db.Column(db.String(20), unique=True, default=lambda: secrets.token_urlsafe(8))
-    title = db.Column(db.String(200), default="Untitled form")
-    published = db.Column(db.Boolean, default=False)
-    questions = db.Column(db.JSON, default=list)
-    responses = db.relationship("Response", cascade="all, delete-orphan")
-
-class Response(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    form_id = db.Column(db.ForeignKey("form.id"), nullable=False)
-    created = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-    answers = db.Column(db.JSON, nullable=False)
+db.init_app(app)
+app.register_blueprint(bp)
 
 def body():
     data = request.get_json()
@@ -37,7 +28,7 @@ def body():
     return data
 
 def uid():
-    return session.get("uid") or abort(401, "Please log in")
+    return current_user().id
 
 def own(fid):
     return Form.query.filter_by(id=fid, owner=uid()).first_or_404()
@@ -48,6 +39,7 @@ def as_dict(f):
 
 @app.errorhandler(400)
 @app.errorhandler(401)
+@app.errorhandler(403)
 @app.errorhandler(404)
 def error(e):
     return jsonify(error=e.description), e.code
@@ -123,7 +115,8 @@ def auth(mode):
         db.session.commit()
     elif not user or not check_password_hash(user.password, pw):
         abort(401, "Wrong email or password")
-    session["uid"] = user.id
+    if not user.active: abort(401, "This account is disabled")
+    session["uid"], session["pw"] = user.id, user.password[-16:]
     return jsonify(ok=True)
 
 # ---------- creator API ----------
@@ -172,6 +165,7 @@ def export(fid):
 @app.route("/api/public/<slug>", methods=["GET", "POST"])
 def public(slug):
     f = Form.query.filter_by(slug=slug, published=True).first_or_404("Form not available")
+    if not f.user.active: abort(404, "Form not available")
     if request.method == "GET":
         return jsonify(title=f.title, questions=f.questions)
     raw = body().get("answers")
